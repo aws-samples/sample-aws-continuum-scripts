@@ -1,0 +1,21 @@
+[project]
+name = "csc-scan-code-artifact"
+version = "0.1.0"
+description = "Check CodeArtifact package versions against Continuum Supply Chain decisions"
+readme = "README.md"
+authors = [
+    { name = "Elijah Winter", email = "ejwinter@amazon.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "boto3>=1.44.23",
+    "tabulate>=0.10.0",
+    "tqdm>=4.70.1",
+]
+
+[project.scripts]
+csc-scan-code-artifact = "csc_scan_code_artifact:main"
+
+[build-system]
+requires = ["uv_build>=0.13.14,<0.14.0"]
+build-backend = "uv_build"
