@@ -65,7 +65,10 @@ def main():
             pkg["format"],
             pkg.get("namespace"),
         ):
-            packages_to_check.append(f"pkg:{pkg['format']}/{pkg['package']}@{ver}")
+            if pkg.get("namespace"):
+                packages_to_check.append(f"pkg:{pkg['format']}/@{pkg['namespace']}/{pkg['package']}@{ver}")
+            else:
+                packages_to_check.append(f"pkg:{pkg['format']}/{pkg['package']}@{ver}")
     results = []
     continuum_client = session.client('continuum')
     print("Running Continuum Supply Chain Decision Matrix")
