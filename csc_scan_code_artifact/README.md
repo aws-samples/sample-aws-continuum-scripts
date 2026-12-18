@@ -24,7 +24,7 @@ The script only reads from CodeArtifact. It does not modify the repository.
 
 - Python 3.15 or later and [uv](https://docs.astral.sh/uv/)
 - An AWS CLI profile with credentials for the account that owns the CodeArtifact domain and Continuum
-- Permissions for `codeartifact:ListPackages`, `codeartifact:ListPackageVersions`, and `continuum:CreatePackageDecision`
+- Permissions for `codeartifact:ListPackages`, `codeartifact:ListPackageVersions`, `codeartifact:UpdatePackageVersionsStatus` (only needed if you answer yes), and `continuum:CreatePackageDecision`
 
 ## Setup
 
@@ -66,7 +66,6 @@ Running Continuum Supply Chain Decision Matrix
 
 ## Known limitations
 
-- The purl does not include the npm scope. For a scoped package such as `@scope/name`, the script lists versions correctly (it passes the namespace to CodeArtifact) but evaluates `pkg:npm/name@version`, not `pkg:npm/%40scope/name@version`.
 - Every version triggers one `CreatePackageDecision` call, so large repositories take a while.
 
 ## Troubleshooting

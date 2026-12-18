@@ -2,6 +2,8 @@
 """List all packages and versions in an AWS CodeArtifact repository."""
 import argparse
 import json
+import sys
+from collections import defaultdict
 from tabulate import tabulate
 from typing import List, Dict
 import boto3
@@ -22,6 +24,8 @@ def list_versions(client: boto3.client, domain: str, repository: str, package: s
         "repository": repository,
         "package": package,
         "format": fmt,
+        # Skip versions that are already unlisted, archived, or deleted.
+        "status": "Published",
     }
     if namespace:
         kwargs["namespace"] = namespace
@@ -42,6 +46,39 @@ def _check_package_version(client: boto3.client, purl: str) -> Dict[str, str]:
     }
 
 
+def _confirm(prompt: str) -> bool:
+    """Ask a yes/no question on stdin. Anything other than yes is treated as no."""
+    try:
+        return input(prompt).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+def unlist_versions(client: boto3.client, domain: str, repository: str, blocked: List[Dict]) -> None:
+    """Set the status of each blocked package version to Unlisted in CodeArtifact."""
+    grouped = defaultdict(list)
+    for item in blocked:
+        grouped[(item["format"], item["namespace"], item["package"])].append(item["version"])
+
+    for (fmt, namespace, package), versions in grouped.items():
+        # update_package_versions_status accepts at most 100 versions per call.
+        for i in range(0, len(versions), 100):
+            kwargs = {
+                "domain": domain,
+                "repository": repository,
+                "format": fmt,
+                "package": package,
+                "versions": versions[i:i + 100],
+                "targetStatus": "Unlisted",
+            }
+            if namespace:
+                kwargs["namespace"] = namespace
+            response = client.update_package_versions_status(**kwargs)
+            for ver, err in response.get("failedVersions", {}).items():
+                print(f"Failed to unlist {package}@{ver}: {err.get('errorCode')} {err.get('errorMessage')}")
+    print(f"Unlisted {len(blocked)} package version(s).")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--domain", required=True)
@@ -56,7 +93,10 @@ def main():
     client = session.client("codeartifact")
 
     packages_to_check = []
-    for pkg in list_packages(client, args.domain, args.repository):
+    package_info = {}
+    print("Getting Package Versions...")
+    packages = list(list_packages(client, args.domain, args.repository))
+    for pkg in tqdm(packages, desc="Listing versions", unit="pkg"):
         for ver in list_versions(
             client,
             args.domain,
@@ -66,14 +106,30 @@ def main():
             pkg.get("namespace"),
         ):
             if pkg.get("namespace"):
-                packages_to_check.append(f"pkg:{pkg['format']}/@{pkg['namespace']}/{pkg['package']}@{ver}")
+                purl = f"pkg:{pkg['format']}/@{pkg['namespace']}/{pkg['package']}@{ver}"
             else:
-                packages_to_check.append(f"pkg:{pkg['format']}/{pkg['package']}@{ver}")
+                purl = f"pkg:{pkg['format']}/{pkg['package']}@{ver}"
+            packages_to_check.append(purl)
+            package_info[purl] = {
+                "format": pkg["format"],
+                "namespace": pkg.get("namespace"),
+                "package": pkg["package"],
+                "version": ver,
+            }
     results = []
     continuum_client = session.client('continuum')
-    print("Running Continuum Supply Chain Decision Matrix")
-    for purl in tqdm(packages_to_check):
+    print()
+    print("Running Continuum Supply Chain Decision Matrix...")
+    for purl in tqdm(packages_to_check, desc="Analyzing packages", unit="pkg"):
         eval_response = _check_package_version(continuum_client, purl)
         if eval_response['decision'] != 'ALLOW':
             results.append(eval_response)
     print(tabulate(results, headers='keys', tablefmt='grid'))
+
+    if not results:
+        return
+
+    if not _confirm(f"Unlist these {len(results)} package version(s) in CodeArtifact? [y/N]: "):
+        sys.exit(0)
+
+    unlist_versions(client, args.domain, args.repository, [package_info[r["purl"]] for r in results])
