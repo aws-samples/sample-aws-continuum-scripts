@@ -8,36 +8,55 @@ from tabulate import tabulate
 from typing import List, Dict
 import boto3
 from tqdm import tqdm
+from .artifact_registry import ArtifactRegistry
+from .code_artifact import CodeArtifact
+from .jfrog import Artifactory
 
 
-def list_packages(client: boto3.client, domain: str, repository: str) -> List[str]:
-    kwargs = {"domain": domain, "repository": repository}
+def run_aws_code_artifact(code_artifact: CodeArtifact):
+    print("Getting Code Artifact Package Versions...")
+    packages = list(code_artifact.list_packages())
+    packages_to_check = []
+    package_info = {}
+    for pkg in tqdm(packages, desc="Listing versions", unit="pkg"):
+        for ver in code_artifact.list_versions(
+            pkg["package"],
+            pkg["format"],
+            pkg.get("namespace"),
+        ):
+            if pkg.get("namespace"):
+                purl = f"pkg:{pkg['format']}/@{pkg['namespace']}/{pkg['package']}@{ver}"
+            else:
+                purl = f"pkg:{pkg['format']}/{pkg['package']}@{ver}"
+            packages_to_check.append(purl)
+            package_info[purl] = {
+                "format": pkg["format"],
+                "namespace": pkg.get("namespace"),
+                "package": pkg["package"],
+                "version": ver,
+            }
+    return packages_to_check, package_info
 
-    paginator = client.get_paginator("list_packages")
-    for page in paginator.paginate(**kwargs):
-        yield from page["packages"]
+
+def run_jfrog_artifactory(jfrog_artifactory: Artifactory):
+    print("Getting Code Artifact Package Versions...")
+    packages = jfrog_artifactory.list_packages()
+    packages_to_check = [jfrog_artifactory.to_purl(package[0], package[1], package[2]) for package in packages]
+    package_info = [{"format": package[0], "package": package[1], "version": package[2]} for package in packages]
+    
+    return packages_to_check, package_info
 
 
-def list_versions(client: boto3.client, domain: str, repository: str, package: str, fmt: str, namespace: str = None) -> List[str]:
-    kwargs = {
-        "domain": domain,
-        "repository": repository,
-        "package": package,
-        "format": fmt,
-        # Skip versions that are already unlisted, archived, or deleted.
-        "status": "Published",
-    }
-    if namespace:
-        kwargs["namespace"] = namespace
-
-    paginator = client.get_paginator("list_package_versions")
-    for page in paginator.paginate(**kwargs):
-        for v in page["versions"]:
-            yield v["version"]
+def run_gcp_artifact_registry(artifact_registry: ArtifactRegistry):
+    print("Getting Artifact Registry Package Versions...")
+    packages = artifact_registry.list_packages()
+    packages_to_check = [artifact_registry.to_purl(*package) for package in packages]
+    package_info = [{"format": package[0], "package": package[1], "version": package[2]} for package in packages]
+    return packages_to_check, package_info
 
 
-def _check_package_version(client: boto3.client, purl: str) -> Dict[str, str]:
-    response = client.create_package_decision(purl=purl)
+def _check_package_version(continuum_client: boto3.Client, purl: str) -> Dict[str, str]:
+    response = continuum_client.create_package_decision(purl=purl)
     return {
         "purl": purl,
         "decision": response['evaluatedAction'],
@@ -54,69 +73,52 @@ def _confirm(prompt: str) -> bool:
         return False
 
 
-def unlist_versions(client: boto3.client, domain: str, repository: str, blocked: List[Dict]) -> None:
-    """Set the status of each blocked package version to Unlisted in CodeArtifact."""
-    grouped = defaultdict(list)
-    for item in blocked:
-        grouped[(item["format"], item["namespace"], item["package"])].append(item["version"])
-
-    for (fmt, namespace, package), versions in grouped.items():
-        # update_package_versions_status accepts at most 100 versions per call.
-        for i in range(0, len(versions), 100):
-            kwargs = {
-                "domain": domain,
-                "repository": repository,
-                "format": fmt,
-                "package": package,
-                "versions": versions[i:i + 100],
-                "targetStatus": "Unlisted",
-            }
-            if namespace:
-                kwargs["namespace"] = namespace
-            response = client.update_package_versions_status(**kwargs)
-            for ver, err in response.get("failedVersions", {}).items():
-                print(f"Failed to unlist {package}@{ver}: {err.get('errorCode')} {err.get('errorMessage')}")
-    print(f"Unlisted {len(blocked)} package version(s).")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--domain", required=True)
+    parser.add_argument("--type", required=True, help="What artifact repository are you scanning, AWS, GCP or JFrog?")
+    parser.add_argument("--domain", help="CodeArtifact domain (AWS) or JFrog base URL (JFrog)")
     parser.add_argument("--repository", required=True)
+
+    # AWS Specific Arguments
     parser.add_argument(
-        "--region", help="AWS region (defaults to your configured region)", default='us-east-1')
+        "--aws-region", help="AWS region (defaults to your configured region)", default='us-east-1')
     parser.add_argument(
-        "--profile", help="AWS profile name", default='default')
+        "--aws-profile", help="AWS profile name", default='default', required=True)
+    
+    # JFrog Specific Arguments
+    parser.add_argument(
+        "--jfrog-api-key", help="API Key for JFrog", default=None
+    )
+    
+    # GCP Specific Arguments
+    parser.add_argument("--gcp-project", help="Google Cloud project ID")
+    parser.add_argument(
+        "--gcp-location", help="Artifact Registry location, for example us or us-central1", default='us')
     args = parser.parse_args()
 
-    session = boto3.Session(profile_name=args.profile, region_name=args.region)
-    client = session.client("codeartifact")
+    if args.type.lower() in ('aws', 'jfrog') and not args.domain:
+        parser.error("--domain is required for AWS and JFrog.")
+    if args.type.lower() == 'gcp' and not args.gcp_project:
+        parser.error("--gcp-project is required for GCP.")
 
-    packages_to_check = []
-    package_info = {}
-    print("Getting Package Versions...")
-    packages = list(list_packages(client, args.domain, args.repository))
-    for pkg in tqdm(packages, desc="Listing versions", unit="pkg"):
-        for ver in list_versions(
-            client,
-            args.domain,
-            args.repository,
-            pkg["package"],
-            pkg["format"],
-            pkg.get("namespace"),
-        ):
-            if pkg.get("namespace"):
-                purl = f"pkg:{pkg['format']}/@{pkg['namespace']}/{pkg['package']}@{ver}"
-            else:
-                purl = f"pkg:{pkg['format']}/{pkg['package']}@{ver}"
-            packages_to_check.append(purl)
-            package_info[purl] = {
-                "format": pkg["format"],
-                "namespace": pkg.get("namespace"),
-                "package": pkg["package"],
-                "version": ver,
-            }
+    if args.type.lower() == 'aws':
+        code_artifact = CodeArtifact(args.aws_profile, args.aws_region, args.domain, args.repository)
+        packages_to_check, package_info = run_aws_code_artifact(code_artifact)
+    elif args.type.lower() == 'jfrog':
+        if not args.jfrog_api_key:
+            print("For JFrog please add an API key with `--jfrog-api-key` argument.")
+            exit(0)
+        jfrog_artifactory = Artifactory(args.domain, args.jfrog_api_key, args.repository)
+        packages_to_check, package_info = run_jfrog_artifactory(jfrog_artifactory)
+    elif args.type.lower() == 'gcp':
+        artifact_registry = ArtifactRegistry(args.gcp_project, args.gcp_location, args.repository)
+        packages_to_check, package_info = run_gcp_artifact_registry(artifact_registry)
+    else:
+        exit(0)
+
+    
     results = []
+    session = boto3.Session(profile_name=args.aws_profile, region_name=args.aws_region)
     continuum_client = session.client('continuum')
     print()
     print("Running Continuum Supply Chain Decision Matrix...")
@@ -129,7 +131,17 @@ def main():
     if not results:
         return
 
+    if args.type.lower() == 'gcp':
+        # Artifact Registry has no unlisted state, so there is nothing to offer.
+        artifact_registry.unlist_versions([])
+        return
+    elif args.type.lower() == 'jfrog':
+        # Artifactory has no unlisted state, so there is nothing to offer.
+        jfrog_artifactory.unlist_versions([])
+        return
+
     if not _confirm(f"Unlist these {len(results)} package version(s) in CodeArtifact? [y/N]: "):
         sys.exit(0)
 
-    unlist_versions(client, args.domain, args.repository, [package_info[r["purl"]] for r in results])
+    if args.type.lower() == 'aws':
+        code_artifact.unlist_versions([package_info[r["purl"]] for r in results])

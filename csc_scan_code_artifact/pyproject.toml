@@ -9,6 +9,8 @@ authors = [
 requires-python = ">=3.15"
 dependencies = [
     "boto3>=1.44.23",
+    "google-cloud-artifact-registry>=1.23.0",
+    "requests>=2.34.2",
     "tabulate>=0.10.0",
     "tqdm>=4.70.1",
 ]
