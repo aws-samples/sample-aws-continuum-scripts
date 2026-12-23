@@ -55,7 +55,7 @@ def run_gcp_artifact_registry(artifact_registry: ArtifactRegistry):
     return packages_to_check, package_info
 
 
-def _check_package_version(continuum_client: boto3.Client, purl: str) -> Dict[str, str]:
+def _check_package_version(continuum_client: boto3.client, purl: str) -> Dict[str, str]:
     response = continuum_client.create_package_decision(purl=purl)
     return {
         "purl": purl,
