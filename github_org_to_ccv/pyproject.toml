@@ -1,0 +1,22 @@
+[project]
+name = "github-org-to-ccv"
+version = "0.1.0"
+description = "Onboard GitHub organization repositories to Continuum for Code Vulnerabilities"
+readme = "README.md"
+authors = [
+    { name = "Elijah Winter", email = "ejwinter@amazon.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "boto3>=1.44.23",
+    "requests>=2.34.2",
+    "tabulate>=0.10.0",
+    "tqdm>=4.70.2",
+]
+
+[project.scripts]
+github-org-to-ccv = "github_org_to_ccv:main"
+
+[build-system]
+requires = ["uv_build>=0.13.14,<0.14.0"]
+build-backend = "uv_build"
